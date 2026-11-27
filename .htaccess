@@ -1,0 +1,19 @@
+# School EURO 2000 Inventory Portal - Apache / cPanel Configuration
+Options -Indexes
+AddDefaultCharset UTF-8
+
+<IfModule mod_Mime.c>
+    AddType application/javascript .js
+    AddType text/css .css
+</IfModule>
+
+# Block direct web access to configuration, database, and seed files
+<FilesMatch "^(config\.php|start\.sh|start\.command|.*\.(sqlite|sqlite3|db|csv|sql|log|md))$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
