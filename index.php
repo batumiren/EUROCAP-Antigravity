@@ -12,7 +12,7 @@ $portalTitle = htmlspecialchars($cfg['portal_title'] ?? 'სკოლა ევ�
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= $portalTitle ?></title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231e3a8a'/%3E%3Ctext x='32' y='41' font-family='Arial,sans-serif' font-size='26' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3EE2K%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="assets/css/style.css?v=1.0.1">
+    <link rel="stylesheet" href="assets/css/style.css?v=1.0.2">
 </head>
 <body>
     <!-- Loading Splash -->
@@ -930,6 +930,7 @@ $portalTitle = htmlspecialchars($cfg['portal_title'] ?? 'სკოლა ევ�
                         <video id="scanner-video" autoplay playsinline muted></video>
                         <div class="scan-frame"></div>
                     </div>
+                    <div id="scanner-live-result" class="scanner-live-result hidden"></div>
                     <div class="camera-controls">
                         <button type="button" id="btn-start-camera" class="btn btn-subtle btn-block">📷 კამერის ჩართვა QR სკანირებისთვის</button>
                         <label for="scanner-photo-input" class="btn btn-subtle btn-block mt-8" style="cursor:pointer;">🖼 QR ფოტოს გადაღება / არჩევა</label>
@@ -1082,6 +1083,6 @@ $portalTitle = htmlspecialchars($cfg['portal_title'] ?? 'სკოლა ევ�
 
     <script src="assets/js/jsqr.js?v=1.0.0"></script>
     <script src="assets/js/qrcode.js?v=1.0.0"></script>
-    <script src="assets/js/app.js?v=1.0.1"></script>
+    <script src="assets/js/app.js?v=1.0.2"></script>
 </body>
 </html>

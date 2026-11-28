@@ -1055,12 +1055,25 @@
                 return;
             }
 
-            msgEl.textContent = 'მიუშვირეთ კამერა QR კოდს...';
+            msgEl.textContent = 'მიუშვირეთ კამერა QR კოდს... (სკანირება უწყვეტია)';
             let lastScanAt = 0;
+            let lastCode = '';
+            let lastCodeAt = 0;
+
+            const onDetected = (raw) => {
+                const now = Date.now();
+                if (raw === lastCode && (now - lastCodeAt) < 2200) {
+                    return;
+                }
+                lastCode = raw;
+                lastCodeAt = now;
+                navigator.vibrate?.(70);
+                handleScannedPayload(raw, true);
+            };
 
             const tick = async (ts) => {
                 if (!state.cameraStream) return;
-                if (video.readyState >= 2 && video.videoWidth > 0 && (ts - lastScanAt) >= 120) {
+                if (video.readyState >= 2 && video.videoWidth > 0 && (ts - lastScanAt) >= 140) {
                     lastScanAt = ts;
                     if (hasJsQr) {
                         const maxW = 640;
@@ -1075,21 +1088,20 @@
                         const imgData = ctx.getImageData(0, 0, w, h);
                         const qr = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
                         if (qr && qr.data) {
-                            handleScannedPayload(qr.data);
-                            return;
+                            onDetected(qr.data);
                         }
-                    }
-                    if (detector) {
+                    } else if (detector) {
                         try {
                             const codes = await detector.detect(video);
                             if (codes && codes.length > 0 && codes[0].rawValue) {
-                                handleScannedPayload(codes[0].rawValue);
-                                return;
+                                onDetected(codes[0].rawValue);
                             }
                         } catch (_) {}
                     }
                 }
-                state.scanRaf = requestAnimationFrame(tick);
+                if (state.cameraStream) {
+                    state.scanRaf = requestAnimationFrame(tick);
+                }
             };
             state.scanRaf = requestAnimationFrame(tick);
         } catch (err) {
@@ -1137,12 +1149,11 @@
             state.cameraStream.getTracks().forEach(t => t.stop());
             state.cameraStream = null;
         }
+        state.inspection.cameraTarget = 'lookup';
         $('camera-preview-wrap')?.classList.add('hidden');
     }
 
-    function handleScannedPayload(raw) {
-        stopCameraScanner();
-        closeModal('modal-scanner');
+    async function handleScannedPayload(raw, keepOpen = false) {
         let code = raw.trim();
         try {
             const u = new URL(raw);
@@ -1150,12 +1161,63 @@
                 code = u.searchParams.get('inspect');
             }
         } catch (_) {}
-        if (state.inspection.cameraTarget === 'inspection' && state.inspection.activeSession) {
-            state.inspection.cameraTarget = 'lookup';
-            confirmInspectionCode(code);
+
+        const resBox = $('scanner-live-result');
+
+        if (!keepOpen) {
+            stopCameraScanner();
+            closeModal('modal-scanner');
+            if (state.inspection.cameraTarget === 'inspection' && state.inspection.activeSession) {
+                state.inspection.cameraTarget = 'lookup';
+                confirmInspectionCode(code);
+                return;
+            }
+            openQuickInspectByCode(code);
             return;
         }
-        openQuickInspectByCode(code);
+
+        // Continuous scanning mode: keep camera open and show live result
+        if (state.inspection.cameraTarget === 'inspection' && state.inspection.activeSession) {
+            try {
+                const res = await apiPost('inspection_confirm', {
+                    session_id: Number(state.inspection.activeSession.id),
+                    code
+                });
+                state.inspection.activeSession = res.session;
+                state.inspection.items = res.items || [];
+                renderInspectionWorkspace();
+                resBox.classList.remove('hidden', 'is-error', 'is-warn');
+                if (res.wrong_room) {
+                    resBox.classList.add('is-warn');
+                    resBox.innerHTML = `<strong>⚠️ ${esc(code)}</strong> — ნაპოვნია სხვა ოთახში! (დადასტურებულია: ${res.session.confirmed_count}/${res.session.total_expected})`;
+                } else {
+                    resBox.innerHTML = `<strong>✓ ${esc(code)}</strong> — დადასტურდა! (${res.session.confirmed_count}/${res.session.total_expected})`;
+                }
+            } catch (err) {
+                resBox.classList.remove('hidden', 'is-warn');
+                resBox.classList.add('is-error');
+                resBox.innerHTML = `<strong>✕ ${esc(code)}</strong> — ${esc(err.message)}`;
+            }
+            return;
+        }
+
+        try {
+            const res = await apiGet('item_detail', { code });
+            const item = res.item;
+            resBox.classList.remove('hidden', 'is-error', 'is-warn');
+            resBox.innerHTML = `
+                <div><span class="code-pill">${esc(item.item_code)}</span> <strong>${esc(item.name)}</strong></div>
+                <div class="hint-text mt-8">ოთახი: <b>${esc(item.room || '—')}</b> · სტატუსი: <b>${esc(item.status)}</b> · ბოლო შემოწმება: <b>${esc(item.last_check_date || '—')}</b></div>
+                <div class="scanner-live-actions">
+                    <button type="button" class="btn btn-success btn-xs" data-scan-check="${Number(item.id)}">✓ შემოწმდა დღეს</button>
+                    <button type="button" class="btn btn-subtle btn-xs" data-scan-open="${esc(item.item_code)}">სრული ბარათი</button>
+                </div>
+            `;
+        } catch (err) {
+            resBox.classList.remove('hidden', 'is-warn');
+            resBox.classList.add('is-error');
+            resBox.innerHTML = `<strong>✕ ${esc(code)}</strong> — ${esc(err.message)}`;
+        }
     }
 
     // =========================================================================
@@ -1888,6 +1950,26 @@
             const f = e.target.files && e.target.files[0];
             e.target.value = '';
             if (f) scanQrFromPhotoFile(f);
+        });
+        $('scanner-live-result')?.addEventListener('click', async (e) => {
+            const chk = e.target.closest('[data-scan-check]');
+            if (chk) {
+                try {
+                    const res = await apiPost('quick_check', { id: Number(chk.dataset.scanCheck) });
+                    toast(`✓ ${res.item.item_code} შემოწმდა!`, 'success');
+                    chk.textContent = '✓ შემოწმდა';
+                    chk.disabled = true;
+                } catch (err) {
+                    toast(err.message, 'error');
+                }
+                return;
+            }
+            const opn = e.target.closest('[data-scan-open]');
+            if (opn) {
+                stopCameraScanner();
+                closeModal('modal-scanner');
+                openQuickInspectByCode(opn.dataset.scanOpen);
+            }
         });
 
         // Settings, Users & Backup
