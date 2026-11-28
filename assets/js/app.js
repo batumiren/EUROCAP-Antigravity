@@ -1020,41 +1020,113 @@
 
     async function startCameraScanner() {
         const msgEl = $('camera-status-msg');
+        stopCameraScanner();
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            msgEl.textContent = 'კამერაზე წვდომა მიუწვდომელია (საჭიროა HTTPS ან localhost). გამოიყენეთ ზედა ველი ან ტელეფონის კამერა.';
+            msgEl.textContent = 'კამერაზე წვდომა მიუწვდომელია (საჭიროა HTTPS). გამოიყენეთ „QR ფოტოს გადაღება“ ან ჩაწერეთ კოდი ზემოთ.';
             return;
         }
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: { ideal: 'environment' } }
+                video: {
+                    facingMode: { ideal: 'environment' },
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                },
+                audio: false
             });
             state.cameraStream = stream;
             const video = $('scanner-video');
+            video.setAttribute('playsinline', 'true');
+            video.setAttribute('autoplay', 'true');
+            video.muted = true;
             video.srcObject = stream;
             await video.play();
             $('camera-preview-wrap').classList.remove('hidden');
 
-            if ('BarcodeDetector' in window) {
-                const detector = new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8'] });
-                msgEl.textContent = 'მიუშვირეთ კამერა QR ან შტრიხკოდს...';
-                const tick = async () => {
-                    if (!state.cameraStream) return;
-                    try {
-                        const codes = await detector.detect(video);
-                        if (codes && codes.length > 0) {
-                            const raw = codes[0].rawValue || '';
-                            handleScannedPayload(raw);
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const hasJsQr = typeof window.jsQR === 'function';
+            const detector = ('BarcodeDetector' in window)
+                ? new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8'] })
+                : null;
+
+            if (!hasJsQr && !detector) {
+                msgEl.textContent = 'გამოიყენეთ „QR ფოტოს გადაღება“ ან ტელეფონის სტანდარტული კამერა.';
+                return;
+            }
+
+            msgEl.textContent = 'მიუშვირეთ კამერა QR კოდს...';
+            let lastScanAt = 0;
+
+            const tick = async (ts) => {
+                if (!state.cameraStream) return;
+                if (video.readyState >= 2 && video.videoWidth > 0 && (ts - lastScanAt) >= 120) {
+                    lastScanAt = ts;
+                    if (hasJsQr) {
+                        const maxW = 640;
+                        const scale = Math.min(1, maxW / video.videoWidth);
+                        const w = Math.max(1, Math.round(video.videoWidth * scale));
+                        const h = Math.max(1, Math.round(video.videoHeight * scale));
+                        if (canvas.width !== w || canvas.height !== h) {
+                            canvas.width = w;
+                            canvas.height = h;
+                        }
+                        ctx.drawImage(video, 0, 0, w, h);
+                        const imgData = ctx.getImageData(0, 0, w, h);
+                        const qr = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+                        if (qr && qr.data) {
+                            handleScannedPayload(qr.data);
                             return;
                         }
-                    } catch (_) {}
-                    state.scanRaf = requestAnimationFrame(tick);
-                };
+                    }
+                    if (detector) {
+                        try {
+                            const codes = await detector.detect(video);
+                            if (codes && codes.length > 0 && codes[0].rawValue) {
+                                handleScannedPayload(codes[0].rawValue);
+                                return;
+                            }
+                        } catch (_) {}
+                    }
+                }
                 state.scanRaf = requestAnimationFrame(tick);
+            };
+            state.scanRaf = requestAnimationFrame(tick);
+        } catch (err) {
+            msgEl.textContent = 'კამერის ჩართვა ვერ მოხერხდა: ' + err.message + '. შეგიძლიათ გამოიყენოთ „QR ფოტოს გადაღება“.';
+        }
+    }
+
+    async function scanQrFromPhotoFile(file) {
+        const msgEl = $('camera-status-msg');
+        if (!file || typeof window.jsQR !== 'function') return;
+        try {
+            const img = await new Promise((resolve, reject) => {
+                const url = URL.createObjectURL(file);
+                const i = new Image();
+                i.onload = () => { URL.revokeObjectURL(url); resolve(i); };
+                i.onerror = () => { URL.revokeObjectURL(url); reject(new Error('სურათის წაკითხვა ვერ მოხერხდა')); };
+                i.src = url;
+            });
+            const maxW = 1000;
+            const scale = Math.min(1, maxW / img.width);
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, w, h);
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const qr = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+            if (qr && qr.data) {
+                handleScannedPayload(qr.data);
             } else {
-                msgEl.textContent = 'თქვენს ბრაუზერს არ აქვს ჩაშენებული QR დეტექტორი — გთხოვთ დაასკანეროთ ტელეფონის სტანდარტული კამერით ან ჩაწეროთ კოდი ზემოთ.';
+                msgEl.textContent = 'ფოტოზე QR კოდი ვერ ამოიცნო. სცადეთ უფრო ახლოდან და მკაფიოდ.';
+                toast('QR კოდი ვერ ამოიცნო', 'error');
             }
         } catch (err) {
-            msgEl.textContent = 'კამერის ჩართვა ვერ მოხერხდა: ' + err.message;
+            toast(err.message, 'error');
         }
     }
 
@@ -1812,6 +1884,11 @@
             handleScannedPayload(val);
         });
         $('btn-start-camera').addEventListener('click', startCameraScanner);
+        $('scanner-photo-input')?.addEventListener('change', (e) => {
+            const f = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (f) scanQrFromPhotoFile(f);
+        });
 
         // Settings, Users & Backup
         $('form-settings').addEventListener('submit', async (e) => {
